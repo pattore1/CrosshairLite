@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <cstdint>
 #include <vector>
 #include <string>
 #include <algorithm>
@@ -43,6 +44,7 @@ enum {
     ID_RES_CB,
     ID_RES_APPLY,
     ID_RES_RESTORE,
+    ID_THEME_TOGGLE,
     ID_BACKEND_CB,
     ID_VIB_SLIDER,
     ID_VIB_TOGGLE_BTN,
@@ -58,14 +60,13 @@ enum {
     ID_CH_R_ED,
     ID_CH_G_ED,
     ID_CH_B_ED,
-    ID_CH_OFFX_ED,
-    ID_CH_OFFY_ED,
     ID_PRE_GREEN,
     ID_PRE_CYAN,
     ID_PRE_RED,
     ID_PRE_WHITE,
     ID_SAVE_BTN,
     ID_HIDE_BTN,
+    ID_RESET_BTN,
     ID_TRAY_SHOW = 2001,
     ID_TRAY_CROSSHAIR,
     ID_TRAY_VIBRANCE,
@@ -95,6 +96,7 @@ struct Config {
     int vibrancePct = 100;      // 0..200 (100 = neutro)
     int vibranceSavedPct = 140; // preset quando premi F10 per attivare
     int restoreOnExit = 1;
+    int darkMode = 0;
 
     int chEnabled = 1;
     int chStyle = STYLE_CROSS_DOT;
@@ -105,7 +107,6 @@ struct Config {
     int chOutline = 1;
     int chAlpha = 255;
     int chR = 0, chG = 255, chB = 0;
-    int chOffX = 0, chOffY = 0;
 };
 
 static Config g_cfg;
@@ -135,6 +136,7 @@ static void LoadConfig() {
     g_cfg.vibrancePct      = std::clamp(IniInt(L"Color", L"VibrancePct", 100), 0, 200);
     g_cfg.vibranceSavedPct = std::clamp(IniInt(L"Color", L"PresetPct", 150), 0, 200);
     g_cfg.restoreOnExit    = IniInt(L"Color", L"RestoreOnExit", 1) ? 1 : 0;
+    g_cfg.darkMode          = IniInt(L"General", L"DarkMode", 0) ? 1 : 0;
 
     g_cfg.chEnabled = IniInt(L"Crosshair", L"Enabled", 1) ? 1 : 0;
     g_cfg.chStyle   = std::clamp(IniInt(L"Crosshair", L"Style", STYLE_CROSS_DOT), 0, 3);
@@ -147,8 +149,6 @@ static void LoadConfig() {
     g_cfg.chR       = std::clamp(IniInt(L"Crosshair", L"R", 0), 0, 255);
     g_cfg.chG       = std::clamp(IniInt(L"Crosshair", L"G", 255), 0, 255);
     g_cfg.chB       = std::clamp(IniInt(L"Crosshair", L"B", 0), 0, 255);
-    g_cfg.chOffX    = std::clamp(IniInt(L"Crosshair", L"OffsetX", 0), -500, 500);
-    g_cfg.chOffY    = std::clamp(IniInt(L"Crosshair", L"OffsetY", 0), -500, 500);
 }
 
 static void SaveConfig() {
@@ -157,6 +157,7 @@ static void SaveConfig() {
     IniWriteInt(L"Color", L"VibrancePct", g_cfg.vibrancePct);
     IniWriteInt(L"Color", L"PresetPct", g_cfg.vibranceSavedPct);
     IniWriteInt(L"Color", L"RestoreOnExit", g_cfg.restoreOnExit);
+    IniWriteInt(L"General", L"DarkMode", g_cfg.darkMode);
 
     IniWriteInt(L"Crosshair", L"Enabled", g_cfg.chEnabled);
     IniWriteInt(L"Crosshair", L"Style", g_cfg.chStyle);
@@ -169,8 +170,6 @@ static void SaveConfig() {
     IniWriteInt(L"Crosshair", L"R", g_cfg.chR);
     IniWriteInt(L"Crosshair", L"G", g_cfg.chG);
     IniWriteInt(L"Crosshair", L"B", g_cfg.chB);
-    IniWriteInt(L"Crosshair", L"OffsetX", g_cfg.chOffX);
-    IniWriteInt(L"Crosshair", L"OffsetY", g_cfg.chOffY);
 }
 
 // ---------------------------------------------------------------------------
@@ -280,6 +279,37 @@ struct ADLDisplayInfo {
     int iDisplayInfoMask;
     int iDisplayInfoValue;
 };
+
+struct ADLDetailedTiming {
+    int iSize;
+    short sTimingFlags;
+    short sHTotal;
+    short sHDisplay;
+    short sHSyncStart;
+    short sHSyncWidth;
+    short sVTotal;
+    short sVDisplay;
+    short sVSyncStart;
+    short sVSyncWidth;
+    short sPixelClock;
+    short sHOverscanRight;
+    short sHOverscanLeft;
+    short sVOverscanBottom;
+    short sVOverscanTop;
+    short sOverscan8B;
+    short sOverscanGR;
+};
+
+struct ADLDisplayModeInfo {
+    int iTimingStandard;
+    int iPossibleStandard;
+    int iRefreshRate;
+    int iPelsWidth;
+    int iPelsHeight;
+    ADLDetailedTiming sDetailedTiming;
+};
+
+static_assert(sizeof(ADLDisplayModeInfo) == 56, "Unexpected ADL display-mode layout");
 
 static void* __cdecl AdlAlloc(int iSize) {
     return std::malloc(static_cast<size_t>(std::max(1, iSize)));
@@ -622,6 +652,271 @@ struct DisplayModeEntry {
 static std::vector<DisplayModeEntry> g_modes;
 static std::vector<int> g_resComboModes;
 static int g_lastResSelection = -1;
+static bool g_customModeEnumerationError = false;
+
+#pragma pack(push, 8)
+struct NvViewportF {
+    float x;
+    float y;
+    float width;
+    float height;
+};
+
+struct NvTimingExtra {
+    std::uint32_t flags;
+    std::uint16_t refreshRate;
+    std::uint32_t frequencyInMillihertz;
+    std::uint32_t aspect;
+    std::uint16_t horizontalPixelRepetition;
+    std::uint32_t timingStandard;
+    char name[40];
+};
+
+struct NvTiming {
+    std::uint16_t hVisible;
+    std::uint16_t hBorder;
+    std::uint16_t hFrontPorch;
+    std::uint16_t hSyncWidth;
+    std::uint16_t hTotal;
+    std::uint8_t hSyncPolarity;
+    std::uint16_t vVisible;
+    std::uint16_t vBorder;
+    std::uint16_t vFrontPorch;
+    std::uint16_t vSyncWidth;
+    std::uint16_t vTotal;
+    std::uint8_t vSyncPolarity;
+    std::uint16_t scanMode;
+    std::uint32_t pixelClock;
+    NvTimingExtra extra;
+};
+
+struct NvCustomDisplayV1 {
+    std::uint32_t version;
+    std::uint32_t width;
+    std::uint32_t height;
+    std::uint32_t depth;
+    std::uint32_t colorFormat;
+    NvViewportF sourcePartition;
+    float xRatio;
+    float yRatio;
+    NvTiming timing;
+    std::uint32_t flags;
+};
+#pragma pack(pop)
+
+static_assert(sizeof(NvTiming) == 96, "Unexpected NVAPI timing layout");
+static_assert(sizeof(NvCustomDisplayV1) == 144, "Unexpected NVAPI custom-display layout");
+
+static void AddDisplayMode(std::vector<DisplayModeEntry>& modes, const DEVMODEW& mode, bool custom) {
+    if (mode.dmPelsWidth < 640 || mode.dmPelsHeight < 480) return;
+    for (auto& existing : modes) {
+        if (existing.mode.dmPelsWidth == mode.dmPelsWidth &&
+            existing.mode.dmPelsHeight == mode.dmPelsHeight &&
+            existing.mode.dmDisplayFrequency == mode.dmDisplayFrequency &&
+            existing.mode.dmBitsPerPel == mode.dmBitsPerPel &&
+            existing.mode.dmDisplayFlags == mode.dmDisplayFlags) {
+            if (custom) existing.custom = true;
+            return;
+        }
+    }
+    modes.push_back({ mode, custom });
+}
+
+static void AddCustomDisplayMode(std::vector<DisplayModeEntry>& modes,
+    DWORD width, DWORD height, DWORD refreshRate, DWORD bitsPerPel) {
+    DEVMODEW mode = {};
+    mode.dmSize = sizeof(mode);
+    mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+    mode.dmPelsWidth = width;
+    mode.dmPelsHeight = height;
+    if (refreshRate > 0) {
+        mode.dmFields |= DM_DISPLAYFREQUENCY;
+        mode.dmDisplayFrequency = refreshRate;
+    }
+    if (bitsPerPel > 0) {
+        mode.dmFields |= DM_BITSPERPEL;
+        mode.dmBitsPerPel = bitsPerPel;
+    }
+    AddDisplayMode(modes, mode, true);
+}
+
+static void EnumerateNvidiaCustomModes(const wchar_t* device,
+    std::vector<DisplayModeEntry>& modes, bool& hadError) {
+    HMODULE library = LoadLibraryW(L"nvapi64.dll");
+    if (!library) return;
+
+    using QueryInterfaceFn = void* (*)(unsigned int);
+    using NvStatusFn = int (*)();
+    using GetDisplayIdFn = int (*)(const char*, std::uint32_t*);
+    using EnumCustomDisplayFn = int (*)(std::uint32_t, std::uint32_t, NvCustomDisplayV1*);
+
+    auto query = reinterpret_cast<QueryInterfaceFn>(GetProcAddress(library, "nvapi_QueryInterface"));
+    if (!query) {
+        hadError = true;
+        FreeLibrary(library);
+        return;
+    }
+
+    auto initialize = reinterpret_cast<NvStatusFn>(query(0x0150E828));
+    auto unload = reinterpret_cast<NvStatusFn>(query(0xD22BDD7E));
+    auto getDisplayId = reinterpret_cast<GetDisplayIdFn>(query(0xAE457190));
+    auto enumCustomDisplay = reinterpret_cast<EnumCustomDisplayFn>(query(0xA2072D59));
+    if (!initialize || !unload || !getDisplayId || !enumCustomDisplay) {
+        hadError = true;
+        FreeLibrary(library);
+        return;
+    }
+    if (initialize() != 0) {
+        hadError = true;
+        FreeLibrary(library);
+        return;
+    }
+
+    const std::string displayName = WideToAnsi(device);
+    std::string nvDisplayName = displayName;
+    if (displayName.compare(0, 4, "\\\\.\\") == 0) {
+        nvDisplayName = "\\\\" + displayName.substr(4);
+    }
+    std::uint32_t displayId = 0;
+    int status = getDisplayId(nvDisplayName.c_str(), &displayId);
+    if (status != 0 && nvDisplayName != displayName) {
+        status = getDisplayId(displayName.c_str(), &displayId);
+    }
+
+    if (status == 0) {
+        for (std::uint32_t index = 0; index < 256; ++index) {
+            NvCustomDisplayV1 custom = {};
+            custom.version = static_cast<std::uint32_t>(sizeof(custom)) | 0x00010000u;
+            custom.sourcePartition = { 0.0f, 0.0f, 1.0f, 1.0f };
+            status = enumCustomDisplay(displayId, index, &custom);
+            if (status == -7) break;
+            if (status != 0) {
+                hadError = true;
+                break;
+            }
+
+            DWORD refreshRate = custom.timing.extra.refreshRate;
+            if (refreshRate == 0 && custom.timing.pixelClock > 0 &&
+                custom.timing.hTotal > 0 && custom.timing.vTotal > 0) {
+                const double hz = static_cast<double>(custom.timing.pixelClock) * 10000.0 /
+                    (static_cast<double>(custom.timing.hTotal) * custom.timing.vTotal);
+                refreshRate = static_cast<DWORD>(std::lround(hz));
+            }
+            AddCustomDisplayMode(modes, custom.width, custom.height, refreshRate, custom.depth);
+        }
+    } else {
+        hadError = true;
+    }
+
+    if (unload() != 0) hadError = true;
+    FreeLibrary(library);
+}
+
+static void EnumerateAmdCustomModes(const wchar_t* device,
+    std::vector<DisplayModeEntry>& modes, bool& hadError) {
+    HMODULE library = LoadLibraryW(L"atiadlxx.dll");
+    if (!library) return;
+
+    using Adl2Context = void*;
+    using Adl2CreateFn = int (*)(void* (__cdecl*)(int), int, Adl2Context*);
+    using Adl2DestroyFn = int (*)(Adl2Context);
+    using Adl2AdapterCountFn = int (*)(Adl2Context, int*);
+    using Adl2AdapterInfoFn = int (*)(Adl2Context, ADLAdapterInfo*, int);
+    using Adl2DisplayInfoFn = int (*)(Adl2Context, int, int*, ADLDisplayInfo**, int);
+    using Adl2TimingListFn = int (*)(Adl2Context, int, int, int, ADLDisplayModeInfo*, int*);
+
+    auto create = reinterpret_cast<Adl2CreateFn>(GetProcAddress(library, "ADL2_Main_Control_Create"));
+    auto destroy = reinterpret_cast<Adl2DestroyFn>(GetProcAddress(library, "ADL2_Main_Control_Destroy"));
+    auto getAdapterCount = reinterpret_cast<Adl2AdapterCountFn>(
+        GetProcAddress(library, "ADL2_Adapter_NumberOfAdapters_Get"));
+    auto getAdapterInfo = reinterpret_cast<Adl2AdapterInfoFn>(
+        GetProcAddress(library, "ADL2_Adapter_AdapterInfo_Get"));
+    auto getDisplayInfo = reinterpret_cast<Adl2DisplayInfoFn>(
+        GetProcAddress(library, "ADL2_Display_DisplayInfo_Get"));
+    auto getTimingList = reinterpret_cast<Adl2TimingListFn>(
+        GetProcAddress(library, "ADL2_Display_ModeTimingOverrideList_Get"));
+    if (!create || !destroy || !getAdapterCount || !getAdapterInfo ||
+        !getDisplayInfo || !getTimingList) {
+        hadError = true;
+        FreeLibrary(library);
+        return;
+    }
+
+    Adl2Context context = nullptr;
+    if (create(AdlAlloc, 1, &context) != 0 || !context) {
+        hadError = true;
+        FreeLibrary(library);
+        return;
+    }
+
+    const std::string displayName = WideToAnsi(device);
+    int adapterCount = 0;
+    if (getAdapterCount(context, &adapterCount) != 0) {
+        hadError = true;
+    } else if (adapterCount > 0) {
+        std::vector<ADLAdapterInfo> adapters(static_cast<size_t>(adapterCount));
+        for (auto& adapter : adapters) adapter.iSize = sizeof(ADLAdapterInfo);
+        if (getAdapterInfo(context, adapters.data(),
+            adapterCount * static_cast<int>(sizeof(ADLAdapterInfo))) != 0) {
+            hadError = true;
+        } else {
+            for (const auto& adapter : adapters) {
+                if (!adapter.iPresent || !adapter.iExist) continue;
+
+                int displayCount = 0;
+                ADLDisplayInfo* displays = nullptr;
+                if (getDisplayInfo(context, adapter.iAdapterIndex, &displayCount, &displays, 0) != 0) {
+                    if (displays) std::free(displays);
+                    hadError = true;
+                    continue;
+                }
+
+                for (int i = 0; i < displayCount; ++i) {
+                    const auto& display = displays[i];
+                    const int requiredFlags =
+                        ADL_DISPLAY_DISPLAYINFO_DISPLAYCONNECTED |
+                        ADL_DISPLAY_DISPLAYINFO_DISPLAYMAPPED;
+                    if ((display.iDisplayInfoValue & requiredFlags) != requiredFlags) continue;
+                    if (_stricmp(adapter.strDisplayName, displayName.c_str()) != 0 &&
+                        _stricmp(display.strDisplayName, displayName.c_str()) != 0) continue;
+
+                    constexpr int maxCustomTimings = 256;
+                    std::vector<ADLDisplayModeInfo> customTimings(maxCustomTimings);
+                    for (auto& timing : customTimings) {
+                        timing.sDetailedTiming.iSize = sizeof(ADLDetailedTiming);
+                    }
+                    int timingCount = 0;
+                    const int adapterIndex = display.displayID.iDisplayLogicalAdapterIndex;
+                    const int displayIndex = display.displayID.iDisplayLogicalIndex;
+                    if (getTimingList(context, adapterIndex, displayIndex,
+                        maxCustomTimings, customTimings.data(), &timingCount) != 0) {
+                        hadError = true;
+                        continue;
+                    }
+                    if (timingCount < 0 || timingCount > maxCustomTimings) {
+                        hadError = true;
+                        continue;
+                    }
+
+                    for (int timingIndex = 0; timingIndex < timingCount; ++timingIndex) {
+                        const auto& timing = customTimings[timingIndex];
+                        if ((timing.iTimingStandard & 0x00000008) == 0) continue;
+                        AddCustomDisplayMode(modes,
+                            static_cast<DWORD>(timing.iPelsWidth),
+                            static_cast<DWORD>(timing.iPelsHeight),
+                            static_cast<DWORD>(std::max(0, timing.iRefreshRate)),
+                            0);
+                    }
+                }
+
+                if (displays) std::free(displays);
+            }
+        }
+    }
+
+    if (destroy(context) != 0) hadError = true;
+    FreeLibrary(library);
+}
 
 static BOOL CALLBACK MonEnumProc(HMONITOR hMon, HDC, LPRECT, LPARAM) {
     MONITORINFOEXW mi = {};
@@ -651,59 +946,25 @@ static void RefreshMonitors() {
 
 static void RefreshResolutionsForSelected() {
     g_modes.clear();
+    g_customModeEnumerationError = false;
     if (g_monitors.empty()) return;
     const wchar_t* dev = g_monitors[g_cfg.monitorIdx].device;
 
-    auto AddMode = [](const DEVMODEW& dm, bool custom) {
-        if (dm.dmPelsWidth < 640 || dm.dmPelsHeight < 480) return;
-        for (const auto& m : g_modes) {
-            if (m.mode.dmPelsWidth == dm.dmPelsWidth &&
-                m.mode.dmPelsHeight == dm.dmPelsHeight &&
-                m.mode.dmDisplayFrequency == dm.dmDisplayFrequency &&
-                m.mode.dmBitsPerPel == dm.dmBitsPerPel &&
-                m.mode.dmDisplayFlags == dm.dmDisplayFlags) {
-                return;
-            }
-        }
-        g_modes.push_back({ dm, custom });
-    };
-
-    // The numbered list is the standard Windows mode set. Modes found only in
-    // the raw or registry lists are grouped separately as driver/custom modes.
     DEVMODEW dm = {};
     dm.dmSize = sizeof(dm);
     for (DWORD i = 0; EnumDisplaySettingsExW(dev, i, &dm, EDS_ROTATEDMODE); ++i) {
-        AddMode(dm, false);
+        AddDisplayMode(g_modes, dm, false);
         dm = {};
         dm.dmSize = sizeof(dm);
     }
+
+    EnumerateNvidiaCustomModes(dev, g_modes, g_customModeEnumerationError);
+    EnumerateAmdCustomModes(dev, g_modes, g_customModeEnumerationError);
 
     dm = {};
     dm.dmSize = sizeof(dm);
     if (EnumDisplaySettingsExW(dev, ENUM_CURRENT_SETTINGS, &dm, EDS_ROTATEDMODE)) {
-        AddMode(dm, true);
-    }
-
-    dm = {};
-    dm.dmSize = sizeof(dm);
-    for (DWORD i = 0; EnumDisplaySettingsExW(dev, i, &dm, EDS_RAWMODE); ++i) {
-        AddMode(dm, true);
-        dm = {};
-        dm.dmSize = sizeof(dm);
-    }
-
-    dm = {};
-    dm.dmSize = sizeof(dm);
-    for (DWORD i = 0; EnumDisplaySettingsExW(dev, i, &dm, EDS_RAWMODE | EDS_ROTATEDMODE); ++i) {
-        AddMode(dm, true);
-        dm = {};
-        dm.dmSize = sizeof(dm);
-    }
-
-    dm = {};
-    dm.dmSize = sizeof(dm);
-    if (EnumDisplaySettingsExW(dev, ENUM_REGISTRY_SETTINGS, &dm, EDS_ROTATEDMODE)) {
-        AddMode(dm, true);
+        AddDisplayMode(g_modes, dm, true);
     }
 
     std::sort(g_modes.begin(), g_modes.end(), [](const DisplayModeEntry& a, const DisplayModeEntry& b) {
@@ -723,13 +984,199 @@ static HFONT g_hFont = nullptr;
 static ColorBackend g_color;
 static bool g_updatingUI = false;
 static bool g_vibBoosted = false;
+struct ThemePalette {
+    COLORREF window;
+    COLORREF text;
+    COLORREF mutedText;
+    COLORREF control;
+    COLORREF button;
+    COLORREF border;
+    COLORREF accent;
+    COLORREF accentText;
+    HBRUSH windowBrush;
+    HBRUSH controlBrush;
+    HBRUSH buttonBrush;
+    HBRUSH trackBrush;
+    HBRUSH accentBrush;
+    HPEN borderPen;
+    HPEN accentPen;
+};
+static ThemePalette g_lightTheme = {};
+static ThemePalette g_darkTheme = {};
+static ThemePalette* g_theme = nullptr;
 
 static HWND g_cbMon, g_cbRes, g_cbBackend, g_slVib, g_lblVib, g_chkRestExit;
 static HWND g_chkCh, g_cbStyle, g_slLen, g_slGap, g_slThick, g_slDot, g_slOut, g_slAlpha;
-static HWND g_edR, g_edG, g_edB, g_edOffX, g_edOffY, g_lblStatus;
+static HWND g_edR, g_edG, g_edB, g_lblStatus;
+static HWND g_btnTheme = nullptr;
 
 static void SetStatus(const wchar_t* msg) {
     if (g_lblStatus) SetWindowTextW(g_lblStatus, msg);
+}
+
+static void InitThemePalette(ThemePalette& theme, COLORREF window, COLORREF text,
+    COLORREF mutedText, COLORREF control, COLORREF button, COLORREF border,
+    COLORREF accent, COLORREF accentText, COLORREF track) {
+    theme.window = window;
+    theme.text = text;
+    theme.mutedText = mutedText;
+    theme.control = control;
+    theme.button = button;
+    theme.border = border;
+    theme.accent = accent;
+    theme.accentText = accentText;
+    theme.windowBrush = CreateSolidBrush(window);
+    theme.controlBrush = CreateSolidBrush(control);
+    theme.buttonBrush = CreateSolidBrush(button);
+    theme.trackBrush = CreateSolidBrush(track);
+    theme.accentBrush = CreateSolidBrush(accent);
+    theme.borderPen = CreatePen(PS_SOLID, 1, border);
+    theme.accentPen = CreatePen(PS_SOLID, 1, accent);
+}
+
+static void InitThemePalettes() {
+    InitThemePalette(g_lightTheme,
+        RGB(246, 248, 251), RGB(31, 41, 55), RGB(100, 116, 139),
+        RGB(255, 255, 255), RGB(237, 242, 247), RGB(203, 213, 225),
+        RGB(37, 99, 235), RGB(255, 255, 255), RGB(246, 248, 251));
+    InitThemePalette(g_darkTheme,
+        RGB(24, 28, 36), RGB(230, 234, 241), RGB(159, 171, 189),
+        RGB(31, 37, 48), RGB(39, 47, 61), RGB(62, 72, 89),
+        RGB(76, 132, 235), RGB(255, 255, 255), RGB(24, 28, 36));
+    g_theme = g_cfg.darkMode ? &g_darkTheme : &g_lightTheme;
+}
+
+static void ApplyTitleBarTheme(HWND hwnd) {
+    HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
+    bool loadedHere = false;
+    if (!dwm) {
+        dwm = LoadLibraryW(L"dwmapi.dll");
+        loadedHere = dwm != nullptr;
+    }
+    if (!dwm) return;
+
+    using DwmSetWindowAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+    auto setAttribute = reinterpret_cast<DwmSetWindowAttributeFn>(
+        GetProcAddress(dwm, "DwmSetWindowAttribute"));
+    if (setAttribute) {
+        BOOL dark = g_cfg.darkMode ? TRUE : FALSE;
+        HRESULT result = setAttribute(hwnd, 20, &dark, sizeof(dark));
+        if (FAILED(result)) setAttribute(hwnd, 19, &dark, sizeof(dark));
+    }
+    if (loadedHere) FreeLibrary(dwm);
+}
+
+static BOOL CALLBACK InvalidateThemeChild(HWND child, LPARAM) {
+    InvalidateRect(child, nullptr, TRUE);
+    return TRUE;
+}
+
+static void ApplyTheme(HWND hwnd) {
+    g_theme = g_cfg.darkMode ? &g_darkTheme : &g_lightTheme;
+    if (g_btnTheme) {
+        SetWindowTextW(g_btnTheme, g_cfg.darkMode ? L"Passa al tema chiaro" : L"Passa al tema scuro");
+    }
+    if (hwnd) {
+        SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, reinterpret_cast<LONG_PTR>(g_theme->windowBrush));
+        ApplyTitleBarTheme(hwnd);
+        InvalidateRect(hwnd, nullptr, TRUE);
+        EnumChildWindows(hwnd, InvalidateThemeChild, 0);
+    }
+}
+
+static void DrawOwnerDrawItem(const DRAWITEMSTRUCT* item) {
+    if (item->CtlType != ODT_BUTTON) return;
+    RECT rc = item->rcItem;
+    bool themeButton = item->CtlID == ID_THEME_TOGGLE;
+    bool disabled = (item->itemState & ODS_DISABLED) != 0;
+
+    HGDIOBJ oldBrush = SelectObject(item->hDC,
+        themeButton ? g_theme->accentBrush : g_theme->buttonBrush);
+    HGDIOBJ oldPen = SelectObject(item->hDC,
+        themeButton ? g_theme->accentPen : g_theme->borderPen);
+    RoundRect(item->hDC, rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1, 8, 8);
+
+    wchar_t text[256] = {};
+    GetWindowTextW(item->hwndItem, text, static_cast<int>(sizeof(text) / sizeof(text[0])));
+    HFONT font = reinterpret_cast<HFONT>(SendMessageW(item->hwndItem, WM_GETFONT, 0, 0));
+    HGDIOBJ oldFont = font ? SelectObject(item->hDC, font) : nullptr;
+    SetBkMode(item->hDC, TRANSPARENT);
+    SetTextColor(item->hDC, disabled ? g_theme->mutedText :
+        (themeButton ? g_theme->accentText : g_theme->text));
+    DrawTextW(item->hDC, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (item->itemState & ODS_FOCUS) {
+        InflateRect(&rc, -4, -4);
+        DrawFocusRect(item->hDC, &rc);
+    }
+
+    if (oldFont) SelectObject(item->hDC, oldFont);
+    SelectObject(item->hDC, oldPen);
+    SelectObject(item->hDC, oldBrush);
+}
+
+static LRESULT CALLBACK ThemedTrackbarProc(HWND hwnd, UINT msg, WPARAM wParam,
+    LPARAM lParam, UINT_PTR, DWORD_PTR) {
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps = {};
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc = {};
+        GetClientRect(hwnd, &rc);
+        FillRect(dc, &rc, g_theme->trackBrush);
+
+        int start = 8;
+        int end = std::max(start + 1, static_cast<int>(rc.right) - 8);
+        int centerY = (rc.top + rc.bottom) / 2;
+        int minimum = 0;
+        int maximum = 0;
+        int position = 0;
+        switch (GetDlgCtrlID(hwnd)) {
+            case ID_VIB_SLIDER:
+                minimum = 0; maximum = 200; position = g_cfg.vibrancePct; break;
+            case ID_CH_LEN_SL:
+                minimum = 1; maximum = 60; position = g_cfg.chLen; break;
+            case ID_CH_GAP_SL:
+                minimum = 0; maximum = 40; position = g_cfg.chGap; break;
+            case ID_CH_THICK_SL:
+                minimum = 1; maximum = 16; position = g_cfg.chThick; break;
+            case ID_CH_DOT_SL:
+                minimum = 0; maximum = 16; position = g_cfg.chDot; break;
+            case ID_CH_OUTLINE_SL:
+                minimum = 0; maximum = 4; position = g_cfg.chOutline; break;
+            case ID_CH_ALPHA_SL:
+                minimum = 20; maximum = 255; position = g_cfg.chAlpha; break;
+        }
+        int thumbX = start;
+        if (maximum > minimum) {
+            thumbX += static_cast<int>((static_cast<double>(position - minimum) /
+                (maximum - minimum)) * (end - start));
+        }
+
+        RECT trackRect = { start, centerY - 2, end, centerY + 2 };
+        FillRect(dc, &trackRect, g_theme->buttonBrush);
+        RECT filledRect = { start, centerY - 2, thumbX, centerY + 2 };
+        FillRect(dc, &filledRect, g_theme->accentBrush);
+
+        HGDIOBJ oldBrush = SelectObject(dc, g_theme->accentBrush);
+        HGDIOBJ oldPen = SelectObject(dc, g_theme->accentPen);
+        Ellipse(dc, thumbX - 6, centerY - 6, thumbX + 7, centerY + 7);
+        SelectObject(dc, oldPen);
+        SelectObject(dc, oldBrush);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, ThemedTrackbarProc, 0);
+        return DefSubclassProc(hwnd, msg, wParam, lParam);
+    }
+
+    LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+    const bool dragging = msg == WM_MOUSEMOVE && (GetKeyState(VK_LBUTTON) & 0x8000) != 0;
+    if (dragging || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+        msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_MOUSEWHEEL) {
+        InvalidateRect(hwnd, nullptr, TRUE);
+    }
+    return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -842,8 +1289,8 @@ static void UpdateOverlay() {
 
     const RECT& rc = g_monitors[g_cfg.monitorIdx].rect;
     POINT dstPos = {
-        (rc.left + rc.right - size) / 2 + g_cfg.chOffX,
-        (rc.top + rc.bottom - size) / 2 + g_cfg.chOffY
+        (rc.left + rc.right - size) / 2,
+        (rc.top + rc.bottom - size) / 2
     };
     POINT srcPos = { 0, 0 };
     SIZE winSize = { size, size };
@@ -861,6 +1308,40 @@ static void UpdateOverlay() {
 // ---------------------------------------------------------------------------
 // Aggiornamento UI da stato
 // ---------------------------------------------------------------------------
+static void FitComboDropDownToText(HWND combo) {
+    if (!combo) return;
+
+    HDC dc = GetDC(combo);
+    if (!dc) return;
+    HGDIOBJ oldFont = g_hFont ? SelectObject(dc, g_hFont) : nullptr;
+
+    int widestText = 0;
+    const LRESULT itemCount = SendMessageW(combo, CB_GETCOUNT, 0, 0);
+    for (LRESULT i = 0; i < itemCount; ++i) {
+        const LRESULT textLength = SendMessageW(combo, CB_GETLBTEXTLEN, static_cast<WPARAM>(i), 0);
+        if (textLength == CB_ERR) continue;
+
+        std::vector<wchar_t> text(static_cast<size_t>(textLength) + 1);
+        if (SendMessageW(combo, CB_GETLBTEXT, static_cast<WPARAM>(i),
+            reinterpret_cast<LPARAM>(text.data())) == CB_ERR) continue;
+
+        SIZE textSize = {};
+        if (GetTextExtentPoint32W(dc, text.data(), static_cast<int>(textLength), &textSize)) {
+            widestText = std::max(widestText, static_cast<int>(textSize.cx));
+        }
+    }
+
+    if (oldFont) SelectObject(dc, oldFont);
+    ReleaseDC(combo, dc);
+
+    RECT rc = {};
+    if (GetWindowRect(combo, &rc)) {
+        const int controlWidth = rc.right - rc.left;
+        const int dropWidth = std::max(controlWidth, widestText + S(36));
+        SendMessageW(combo, CB_SETDROPPEDWIDTH, static_cast<WPARAM>(dropWidth), 0);
+    }
+}
+
 static void PopulateResCombo() {
     SendMessageW(g_cbRes, CB_RESETCONTENT, 0, 0);
     g_resComboModes.clear();
@@ -870,50 +1351,42 @@ static void PopulateResCombo() {
     if (dev) EnumDisplaySettingsW(dev, ENUM_CURRENT_SETTINGS, &cur);
 
     int sel = -1;
-    int firstModeRow = -1;
-    auto addSection = [&](bool custom, const wchar_t* label) {
-        bool hasModes = false;
-        for (const auto& mode : g_modes) {
-            if (mode.custom == custom) {
-                hasModes = true;
-                break;
-            }
-        }
+    auto addSection = [&](bool custom, const wchar_t* label, const wchar_t* emptyLabel) {
         SendMessageW(g_cbRes, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
         g_resComboModes.push_back(-1);
-        if (!hasModes) {
-            const wchar_t* emptyLabel = custom
-                ? L"(nessuna modalita' personalizzata rilevata)"
-                : L"(nessuna modalita' standard rilevata)";
-            SendMessageW(g_cbRes, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(emptyLabel));
-            g_resComboModes.push_back(-1);
-            return;
-        }
+        bool hasModes = false;
 
         for (size_t i = 0; i < g_modes.size(); ++i) {
-            const auto& mode = g_modes[i].mode;
-            if (g_modes[i].custom != custom) continue;
+            const auto& entry = g_modes[i];
+            if (entry.custom != custom) continue;
+            hasModes = true;
 
             wchar_t buf[64];
             swprintf(buf, 64, L"%lu x %lu @ %lu Hz",
-                mode.dmPelsWidth, mode.dmPelsHeight, mode.dmDisplayFrequency);
+                entry.mode.dmPelsWidth, entry.mode.dmPelsHeight, entry.mode.dmDisplayFrequency);
             int row = static_cast<int>(SendMessageW(g_cbRes, CB_ADDSTRING, 0,
                 reinterpret_cast<LPARAM>(buf)));
             g_resComboModes.push_back(static_cast<int>(i));
-            if (firstModeRow < 0) firstModeRow = row;
-            if (mode.dmPelsWidth == cur.dmPelsWidth &&
-                mode.dmPelsHeight == cur.dmPelsHeight &&
-                mode.dmDisplayFrequency == cur.dmDisplayFrequency) {
+            if (entry.mode.dmPelsWidth == cur.dmPelsWidth &&
+                entry.mode.dmPelsHeight == cur.dmPelsHeight &&
+                entry.mode.dmDisplayFrequency == cur.dmDisplayFrequency) {
                 sel = row;
             }
         }
+
+        if (!hasModes) {
+            SendMessageW(g_cbRes, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(emptyLabel));
+            g_resComboModes.push_back(-1);
+        }
     };
 
-    addSection(true, L"--- RISOLUZIONI PERSONALIZZATE ---");
-    addSection(false, L"--- RISOLUZIONI STANDARD WINDOWS ---");
-    if (sel < 0) sel = firstModeRow;
+    addSection(true, L"--- RISOLUZIONI PERSONALIZZATE / ATTIVE ---",
+        L"(nessuna modalita' aggiuntiva rilevata)");
+    addSection(false, L"--- RISOLUZIONI STANDARD WINDOWS ---",
+        L"(nessuna modalita' standard rilevata)");
     g_lastResSelection = sel;
     if (sel >= 0) SendMessageW(g_cbRes, CB_SETCURSEL, sel, 0);
+    FitComboDropDownToText(g_cbRes);
 }
 
 static void SyncUIFromConfig() {
@@ -927,6 +1400,7 @@ static void SyncUIFromConfig() {
         SendMessageW(g_cbMon, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(buf));
     }
     if (!g_monitors.empty()) SendMessageW(g_cbMon, CB_SETCURSEL, g_cfg.monitorIdx, 0);
+    FitComboDropDownToText(g_cbMon);
     PopulateResCombo();
 
     SendMessageW(g_cbBackend, CB_SETCURSEL, g_cfg.backendPref, 0);
@@ -953,8 +1427,6 @@ static void SyncUIFromConfig() {
     setIntEdit(g_edR, g_cfg.chR);
     setIntEdit(g_edG, g_cfg.chG);
     setIntEdit(g_edB, g_cfg.chB);
-    setIntEdit(g_edOffX, g_cfg.chOffX);
-    setIntEdit(g_edOffY, g_cfg.chOffY);
     g_updatingUI = false;
 }
 
@@ -976,7 +1448,11 @@ static void ReinitColorBackend(bool applyCurrent) {
     wchar_t vbuf[128];
     swprintf(vbuf, 128, L"Saturazione: %d%%   |   Attivo: %s", g_cfg.vibrancePct, g_color.Name());
     if (g_lblVib) SetWindowTextW(g_lblVib, vbuf);
-    SetStatus(ok ? L"Backend colore inizializzato." : L"Backend richiesto non disponibile su questa GPU.");
+    if (g_customModeEnumerationError) {
+        SetStatus(L"Rilevamento risoluzioni personalizzate incompleto: verifica il driver.");
+    } else {
+        SetStatus(ok ? L"Backend colore pronto." : L"Backend colore non disponibile.");
+    }
 }
 
 static void ToggleVibrancePreset() {
@@ -992,19 +1468,41 @@ static void ToggleVibrancePreset() {
     SyncUIFromConfig();
 }
 
+static void ResetConfiguration(HWND hwnd) {
+    g_cfg = Config{};
+    g_vibBoosted = false;
+    RefreshMonitors();
+    RefreshResolutionsForSelected();
+    ReinitColorBackend(true);
+    SyncUIFromConfig();
+    ApplyTheme(hwnd);
+    UpdateOverlay();
+    SaveConfig();
+    SetStatus(L"Configurazione ripristinata. Risoluzione invariata.");
+}
+
 // ---------------------------------------------------------------------------
 // Costruzione controlli Win32
 // ---------------------------------------------------------------------------
 static HWND AddCtrl(const wchar_t* cls, const wchar_t* txt, DWORD style, int x, int y, int w, int h, int id = 0, DWORD exStyle = 0) {
+    if (wcscmp(cls, L"BUTTON") == 0 &&
+        ((style & BS_TYPEMASK) == BS_PUSHBUTTON || (style & BS_TYPEMASK) == BS_DEFPUSHBUTTON)) {
+        style = (style & ~BS_TYPEMASK) | BS_OWNERDRAW;
+    }
     HWND c = CreateWindowExW(exStyle, cls, txt, style | WS_CHILD | WS_VISIBLE,
         S(x), S(y), S(w), S(h), g_hwndUI, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g_hInst, nullptr);
     if (g_hFont) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
     return c;
 }
 
+static HWND AddGroupBox(const wchar_t* text, int x, int y, int w, int h) {
+    return AddCtrl(L"BUTTON", text, BS_GROUPBOX, x, y, w, h);
+}
+
 static HWND AddSlider(int x, int y, int w, int minV, int maxV, int id) {
     HWND s = AddCtrl(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, x, y, w, 22, id);
     SendMessageW(s, TBM_SETRANGE, TRUE, MAKELPARAM(minV, maxV));
+    SetWindowSubclass(s, ThemedTrackbarProc, 0, 0);
     return s;
 }
 
@@ -1015,65 +1513,66 @@ static void BuildUI(HWND hwnd) {
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
 
     // Gruppo 1: Monitor e Risoluzione
-    AddCtrl(L"BUTTON", L"1. Monitor e Risoluzione (NVIDIA / AMD / Intel)", BS_GROUPBOX, 12, 10, 480, 102);
+    AddGroupBox(L"1. Monitor e Risoluzione (NVIDIA / AMD / Intel)", 12, 10, 600, 102);
     AddCtrl(L"STATIC", L"Monitor:", 0, 24, 34, 65, 20);
-    g_cbMon = AddCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 92, 30, 386, 180, ID_MONITOR_CB);
+    g_cbMon = AddCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 104, 30, 494, 180, ID_MONITOR_CB);
 
-    AddCtrl(L"STATIC", L"Risoluzione:", 0, 24, 68, 72, 20);
-    g_cbRes = AddCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 92, 64, 210, 240, ID_RES_CB);
-    AddCtrl(L"BUTTON", L"Applica", BS_PUSHBUTTON | WS_TABSTOP, 310, 63, 78, 26, ID_RES_APPLY);
-    AddCtrl(L"BUTTON", L"Ripristina", BS_PUSHBUTTON | WS_TABSTOP, 396, 63, 82, 26, ID_RES_RESTORE);
-    AddCtrl(L"STATIC", L"Scaling (stretched / bande nere): imposta in NVIDIA Control Panel o AMD Adrenalin.", 0, 24, 92, 456, 16);
+    AddCtrl(L"STATIC", L"Risoluzione:", 0, 24, 68, 96, 20);
+    g_cbRes = AddCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 128, 64, 220, 240, ID_RES_CB);
+    AddCtrl(L"BUTTON", L"Applica", BS_PUSHBUTTON | WS_TABSTOP, 356, 63, 92, 26, ID_RES_APPLY);
+    AddCtrl(L"BUTTON", L"Ripristina", BS_PUSHBUTTON | WS_TABSTOP, 458, 63, 120, 26, ID_RES_RESTORE);
+    AddCtrl(L"STATIC", L"Le modalita' dipendono dal monitor e dal driver.", 0, 24, 92, 414, 16);
+    g_btnTheme = AddCtrl(L"BUTTON", L"Passa al tema scuro", BS_PUSHBUTTON | WS_TABSTOP,
+        458, 86, 140, 22, ID_THEME_TOGGLE);
 
     // Gruppo 2: Digital Vibrance / Saturazione
-    AddCtrl(L"BUTTON", L"2. Digital Vibrance / Saturazione (F10 Toggle)", BS_GROUPBOX, 12, 120, 480, 120);
+    AddGroupBox(L"2. Digital Vibrance / Saturazione (F10 Toggle)", 12, 120, 600, 120);
     AddCtrl(L"STATIC", L"Backend:", 0, 24, 146, 65, 20);
-    g_cbBackend = AddCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 92, 142, 210, 140, ID_BACKEND_CB);
+    g_cbBackend = AddCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 104, 142, 280, 140, ID_BACKEND_CB);
     SendMessageW(g_cbBackend, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Auto (NVIDIA -> AMD -> MagAPI)"));
     SendMessageW(g_cbBackend, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"NVIDIA (NVAPI)"));
     SendMessageW(g_cbBackend, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AMD (ADL)"));
     SendMessageW(g_cbBackend, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Universale (MagAPI DWM)"));
-    AddCtrl(L"BUTTON", L"Preset F10", BS_PUSHBUTTON | WS_TABSTOP, 310, 141, 88, 25, ID_VIB_TOGGLE_BTN);
+    FitComboDropDownToText(g_cbBackend);
+    AddCtrl(L"BUTTON", L"Preset F10", BS_PUSHBUTTON | WS_TABSTOP, 398, 141, 100, 25, ID_VIB_TOGGLE_BTN);
 
-    g_lblVib = AddCtrl(L"STATIC", L"Saturazione: 100%", 0, 24, 174, 454, 18);
-    g_slVib = AddSlider(24, 194, 454, 0, 200, ID_VIB_SLIDER);
-    g_chkRestExit = AddCtrl(L"BUTTON", L"Ripristina colore originale all'uscita", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 218, 290, 18, ID_RESTORE_EXIT_CHK);
+    g_lblVib = AddCtrl(L"STATIC", L"Saturazione: 100%", 0, 24, 174, 572, 18);
+    g_slVib = AddSlider(24, 194, 572, 0, 200, ID_VIB_SLIDER);
+    g_chkRestExit = AddCtrl(L"BUTTON", L"Ripristina colore originale all'uscita", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 218, 360, 18, ID_RESTORE_EXIT_CHK);
 
     // Gruppo 3: Crosshair
-    AddCtrl(L"BUTTON", L"3. Crosshair Fisso al Centro (F8 ON/OFF)", BS_GROUPBOX, 12, 248, 480, 232);
-    g_chkCh = AddCtrl(L"BUTTON", L"Attiva Crosshair", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 272, 140, 20, ID_CH_ENABLE_CHK);
-    AddCtrl(L"STATIC", L"Stile:", 0, 180, 274, 38, 20);
-    g_cbStyle = AddCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 222, 270, 160, 140, ID_CH_STYLE_CB);
+    AddGroupBox(L"3. Crosshair Fisso al Centro (F8 ON/OFF)", 12, 248, 600, 190);
+    g_chkCh = AddCtrl(L"BUTTON", L"Attiva Crosshair", BS_AUTOCHECKBOX | WS_TABSTOP, 24, 272, 160, 20, ID_CH_ENABLE_CHK);
+    AddCtrl(L"STATIC", L"Stile:", 0, 210, 274, 45, 20);
+    g_cbStyle = AddCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 270, 270, 210, 140, ID_CH_STYLE_CB);
     SendMessageW(g_cbStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Croce"));
     SendMessageW(g_cbStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Croce + Punto"));
     SendMessageW(g_cbStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Solo Punto"));
     SendMessageW(g_cbStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Cerchio + Punto"));
+    FitComboDropDownToText(g_cbStyle);
 
-    AddCtrl(L"STATIC", L"Lunghezza:", 0, 24, 304, 72, 18); g_slLen   = AddSlider(100, 302, 140, 1, 60, ID_CH_LEN_SL);
-    AddCtrl(L"STATIC", L"Gap:",       0, 256, 304, 62, 18); g_slGap  = AddSlider(322, 302, 154, 0, 40, ID_CH_GAP_SL);
-    AddCtrl(L"STATIC", L"Spessore:",  0, 24, 334, 72, 18); g_slThick = AddSlider(100, 332, 140, 1, 16, ID_CH_THICK_SL);
-    AddCtrl(L"STATIC", L"Punto:",     0, 256, 334, 62, 18); g_slDot  = AddSlider(322, 332, 154, 0, 16, ID_CH_DOT_SL);
-    AddCtrl(L"STATIC", L"Contorno:",  0, 24, 364, 72, 18); g_slOut   = AddSlider(100, 362, 140, 0, 4, ID_CH_OUTLINE_SL);
-    AddCtrl(L"STATIC", L"Opacita:",   0, 256, 364, 62, 18); g_slAlpha = AddSlider(322, 362, 154, 20, 255, ID_CH_ALPHA_SL);
+    AddCtrl(L"STATIC", L"Lunghezza:", 0, 24, 304, 80, 18); g_slLen   = AddSlider(110, 302, 220, 1, 60, ID_CH_LEN_SL);
+    AddCtrl(L"STATIC", L"Gap:",       0, 350, 304, 62, 18); g_slGap  = AddSlider(422, 302, 176, 0, 40, ID_CH_GAP_SL);
+    AddCtrl(L"STATIC", L"Spessore:",  0, 24, 334, 80, 18); g_slThick = AddSlider(110, 332, 220, 1, 16, ID_CH_THICK_SL);
+    AddCtrl(L"STATIC", L"Punto:",     0, 350, 334, 62, 18); g_slDot  = AddSlider(422, 332, 176, 0, 16, ID_CH_DOT_SL);
+    AddCtrl(L"STATIC", L"Contorno:",  0, 24, 364, 80, 18); g_slOut   = AddSlider(110, 362, 220, 0, 4, ID_CH_OUTLINE_SL);
+    AddCtrl(L"STATIC", L"Opacita:",   0, 350, 364, 62, 18); g_slAlpha = AddSlider(422, 362, 176, 20, 255, ID_CH_ALPHA_SL);
 
     AddCtrl(L"STATIC", L"Colore RGB:", 0, 24, 402, 76, 18);
-    g_edR = AddCtrl(L"EDIT", L"0",   WS_BORDER | ES_NUMBER | WS_TABSTOP, 104, 399, 44, 22, ID_CH_R_ED);
-    g_edG = AddCtrl(L"EDIT", L"255", WS_BORDER | ES_NUMBER | WS_TABSTOP, 154, 399, 44, 22, ID_CH_G_ED);
-    g_edB = AddCtrl(L"EDIT", L"0",   WS_BORDER | ES_NUMBER | WS_TABSTOP, 204, 399, 44, 22, ID_CH_B_ED);
-    AddCtrl(L"BUTTON", L"Verde",  BS_PUSHBUTTON, 258, 398, 52, 24, ID_PRE_GREEN);
-    AddCtrl(L"BUTTON", L"Ciano",  BS_PUSHBUTTON, 314, 398, 52, 24, ID_PRE_CYAN);
-    AddCtrl(L"BUTTON", L"Rosso",  BS_PUSHBUTTON, 370, 398, 52, 24, ID_PRE_RED);
-    AddCtrl(L"BUTTON", L"Bianco", BS_PUSHBUTTON, 426, 398, 52, 24, ID_PRE_WHITE);
+    g_edR = AddCtrl(L"EDIT", L"0",   WS_BORDER | ES_NUMBER | WS_TABSTOP, 108, 399, 48, 22, ID_CH_R_ED);
+    g_edG = AddCtrl(L"EDIT", L"255", WS_BORDER | ES_NUMBER | WS_TABSTOP, 164, 399, 48, 22, ID_CH_G_ED);
+    g_edB = AddCtrl(L"EDIT", L"0",   WS_BORDER | ES_NUMBER | WS_TABSTOP, 220, 399, 48, 22, ID_CH_B_ED);
+    AddCtrl(L"BUTTON", L"Verde",  BS_PUSHBUTTON, 294, 398, 66, 24, ID_PRE_GREEN);
+    AddCtrl(L"BUTTON", L"Ciano",  BS_PUSHBUTTON, 370, 398, 66, 24, ID_PRE_CYAN);
+    AddCtrl(L"BUTTON", L"Rosso",  BS_PUSHBUTTON, 446, 398, 66, 24, ID_PRE_RED);
+    AddCtrl(L"BUTTON", L"Bianco", BS_PUSHBUTTON, 522, 398, 76, 24, ID_PRE_WHITE);
 
-    AddCtrl(L"STATIC", L"Offset X:", 0, 24, 438, 60, 18);
-    g_edOffX = AddCtrl(L"EDIT", L"0", WS_BORDER | WS_TABSTOP, 88, 435, 52, 22, ID_CH_OFFX_ED);
-    AddCtrl(L"STATIC", L"Offset Y:", 0, 160, 438, 60, 18);
-    g_edOffY = AddCtrl(L"EDIT", L"0", WS_BORDER | WS_TABSTOP, 224, 435, 52, 22, ID_CH_OFFY_ED);
-    AddCtrl(L"STATIC", L"F9: Nascondi / Apri pannello", 0, 298, 438, 180, 18);
+    AddCtrl(L"STATIC", L"F9: Nascondi / Apri pannello", 0, 24, 455, 240, 18);
 
-    AddCtrl(L"BUTTON", L"Salva INI", BS_PUSHBUTTON | WS_TABSTOP, 12, 488, 100, 28, ID_SAVE_BTN);
-    AddCtrl(L"BUTTON", L"Riduci nella Tray", BS_PUSHBUTTON | WS_TABSTOP, 120, 488, 130, 28, ID_HIDE_BTN);
-    g_lblStatus = AddCtrl(L"STATIC", L"Pronto.", 0, 260, 493, 232, 20);
+    AddCtrl(L"BUTTON", L"Salva Configurazione", BS_PUSHBUTTON | WS_TABSTOP, 24, 483, 164, 28, ID_SAVE_BTN);
+    AddCtrl(L"BUTTON", L"Riduci nella Tray", BS_PUSHBUTTON | WS_TABSTOP, 202, 483, 160, 28, ID_HIDE_BTN);
+    AddCtrl(L"BUTTON", L"Reimposta", BS_PUSHBUTTON | WS_TABSTOP, 376, 483, 112, 28, ID_RESET_BTN);
+    g_lblStatus = AddCtrl(L"STATIC", L"Pronto.", 0, 24, 520, 574, 20);
 }
 
 // ---------------------------------------------------------------------------
@@ -1122,6 +1621,7 @@ static LRESULT CALLBACK UIProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
     switch (msg) {
         case WM_CREATE:
             BuildUI(hwnd);
+            ApplyTheme(hwnd);
             RefreshMonitors();
             RefreshResolutionsForSelected();
             ReinitColorBackend(true);
@@ -1132,6 +1632,36 @@ static LRESULT CALLBACK UIProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             RegisterHotKey(hwnd, HK_UI, 0, VK_F9);
             RegisterHotKey(hwnd, HK_VIBRANCE, 0, VK_F10);
             return 0;
+
+        case WM_ERASEBKGND: {
+            RECT rc = {};
+            GetClientRect(hwnd, &rc);
+            FillRect(reinterpret_cast<HDC>(wParam), &rc, g_theme->windowBrush);
+            return 1;
+        }
+
+        case WM_CTLCOLORSTATIC:
+            SetTextColor(reinterpret_cast<HDC>(wParam), g_theme->text);
+            SetBkMode(reinterpret_cast<HDC>(wParam), TRANSPARENT);
+            return reinterpret_cast<LRESULT>(g_theme->windowBrush);
+
+        case WM_CTLCOLORBTN:
+            SetTextColor(reinterpret_cast<HDC>(wParam), g_theme->text);
+            SetBkColor(reinterpret_cast<HDC>(wParam), g_theme->window);
+            return reinterpret_cast<LRESULT>(g_theme->windowBrush);
+
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORLISTBOX:
+            SetTextColor(reinterpret_cast<HDC>(wParam), g_theme->text);
+            SetBkColor(reinterpret_cast<HDC>(wParam), g_theme->control);
+            return reinterpret_cast<LRESULT>(g_theme->controlBrush);
+
+        case WM_CTLCOLORDLG:
+            return reinterpret_cast<LRESULT>(g_theme->windowBrush);
+
+        case WM_DRAWITEM:
+            DrawOwnerDrawItem(reinterpret_cast<const DRAWITEMSTRUCT*>(lParam));
+            return TRUE;
 
         case WM_HOTKEY:
             if (wParam == HK_CROSSHAIR) {
@@ -1192,6 +1722,15 @@ static LRESULT CALLBACK UIProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                 case ID_TRAY_EXIT:
                     DestroyWindow(hwnd); break;
 
+                case ID_THEME_TOGGLE:
+                    if (code == BN_CLICKED) {
+                        g_cfg.darkMode = !g_cfg.darkMode;
+                        IniWriteInt(L"General", L"DarkMode", g_cfg.darkMode);
+                        ApplyTheme(hwnd);
+                        SetStatus(g_cfg.darkMode ? L"Tema scuro attivato." : L"Tema chiaro attivato.");
+                    }
+                    break;
+
                 case ID_RES_CB:
                     if (code == CBN_SELCHANGE) {
                         int row = static_cast<int>(SendMessageW(g_cbRes, CB_GETCURSEL, 0, 0));
@@ -1233,7 +1772,7 @@ static LRESULT CALLBACK UIProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                             SetStatus(eb);
                         }
                     } else {
-                        SetStatus(L"Seleziona una risoluzione, non l'intestazione di una sezione.");
+                        SetStatus(L"Seleziona una risoluzione valida.");
                     }
                     break;
                 }
@@ -1287,14 +1826,6 @@ static LRESULT CALLBACK UIProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
                     }
                     break;
 
-                case ID_CH_OFFX_ED: case ID_CH_OFFY_ED:
-                    if (code == EN_CHANGE) {
-                        g_cfg.chOffX = GetIntEdit(g_edOffX, g_cfg.chOffX, -500, 500);
-                        g_cfg.chOffY = GetIntEdit(g_edOffY, g_cfg.chOffY, -500, 500);
-                        UpdateOverlay();
-                    }
-                    break;
-
                 case ID_PRE_GREEN: g_cfg.chR = 0;   g_cfg.chG = 255; g_cfg.chB = 0;   SyncUIFromConfig(); UpdateOverlay(); break;
                 case ID_PRE_CYAN:  g_cfg.chR = 0;   g_cfg.chG = 255; g_cfg.chB = 255; SyncUIFromConfig(); UpdateOverlay(); break;
                 case ID_PRE_RED:   g_cfg.chR = 255; g_cfg.chG = 40;  g_cfg.chB = 40;  SyncUIFromConfig(); UpdateOverlay(); break;
@@ -1302,11 +1833,15 @@ static LRESULT CALLBACK UIProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 
                 case ID_SAVE_BTN:
                     SaveConfig();
-                    SetStatus(L"Salvato in wintoollite.ini.");
+                    SetStatus(L"Configurazione salvata in wintoollite.ini.");
                     break;
 
                 case ID_HIDE_BTN:
                     ShowWindow(hwnd, SW_HIDE);
+                    break;
+
+                case ID_RESET_BTN:
+                    if (code == BN_CLICKED) ResetConfiguration(hwnd);
                     break;
             }
             return 0;
@@ -1325,6 +1860,15 @@ static LRESULT CALLBACK UIProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             RemoveTrayIcon(hwnd);
             if (g_hwndOverlay) { DestroyWindow(g_hwndOverlay); g_hwndOverlay = nullptr; }
             if (g_hFont) { DeleteObject(g_hFont); g_hFont = nullptr; }
+            for (ThemePalette* theme : { &g_lightTheme, &g_darkTheme }) {
+                if (theme->windowBrush) DeleteObject(theme->windowBrush);
+                if (theme->controlBrush) DeleteObject(theme->controlBrush);
+                if (theme->buttonBrush) DeleteObject(theme->buttonBrush);
+                if (theme->trackBrush) DeleteObject(theme->trackBrush);
+                if (theme->accentBrush) DeleteObject(theme->accentBrush);
+                if (theme->borderPen) DeleteObject(theme->borderPen);
+                if (theme->accentPen) DeleteObject(theme->accentPen);
+            }
             PostQuitMessage(0);
             return 0;
     }
@@ -1341,6 +1885,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     g_hInst = hInst;
     EnableDpiAwareness();
     LoadConfig();
+    InitThemePalettes();
 
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES };
     InitCommonControlsEx(&icc);
@@ -1361,14 +1906,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     wcUI.lpfnWndProc = UIProc;
     wcUI.hInstance = hInst;
     wcUI.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wcUI.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wcUI.hbrBackground = g_theme->windowBrush;
     wcUI.lpszClassName = L"WinToolLiteUI";
     RegisterClassExW(&wcUI);
 
     RefreshDpiScale(nullptr);
     HWND hwndUI = CreateWindowExW(0, L"WinToolLiteUI", L"WinToolLite — Crosshair / Risoluzione / Vibrance",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, S(522), S(568), nullptr, nullptr, hInst, nullptr);
+        CW_USEDEFAULT, CW_USEDEFAULT, S(640), S(590), nullptr, nullptr, hInst, nullptr);
 
     ShowWindow(hwndUI, nCmdShow);
     UpdateWindow(hwndUI);

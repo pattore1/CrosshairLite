@@ -2,7 +2,22 @@
 
 Piccola utility per Windows x64 che riunisce un mirino overlay, la selezione delle modalità video disponibili e i controlli di saturazione colore.
 
-## Scaricare il progetto
+## Scaricare e installare
+
+Scarica l'installer per Windows x64 dalla pagina delle release:
+[CrosshairLite-Setup.exe](https://github.com/pattore1/CrosshairLite/releases/latest/download/CrosshairLite-Setup.exe).
+Durante l'installazione puoi scegliere la cartella di destinazione; quella predefinita è
+`%LOCALAPPDATA%\Programs\CrosshairLite`. Puoi anche creare collegamenti nel menu Start
+e sul desktop.
+
+L'applicazione e i suoi dati rimangono nella cartella scelta: `wintoollite.ini` viene
+creato accanto a `CrosshairLite.exe`. Se scegli una cartella diversa, assicurati che
+il tuo utente abbia i permessi di scrittura su quella cartella.
+
+Le release vengono generate automaticamente quando viene pubblicato un tag versione
+`v*` nel repository.
+
+## Scaricare il codice sorgente
 
 Per scaricare il codice sorgente senza Git:
 
@@ -46,8 +61,11 @@ Il programma usa le API Win32 e non richiede SDK o librerie di terze parti aggiu
 - **F8** — attiva o disattiva il mirino.
 - **F9** — mostra o nasconde il pannello.
 - **F10** — attiva o disattiva il preset di saturazione.
+- Il pulsante nel pannello alterna il tema chiaro e quello scuro; la scelta viene ricordata. L'interfaccia non usa animazioni.
+- La finestra ha dimensioni fisse per mantenere allineati i controlli; all'avvio si apre nella dimensione compatta predefinita.
+- **Salva Configurazione** salva le preferenze; **Reimposta** ripristina i valori predefiniti dell'app senza cambiare la risoluzione del monitor.
 - L'icona nell'area di notifica permette di riaprire il pannello o uscire dal programma.
-- Il menu delle risoluzioni mostra separatamente le modalità rilevate come personalizzate e quelle standard di Windows. La disponibilità dipende da Windows e dal driver video; il programma non crea nuove modalità personalizzate nel pannello NVIDIA o AMD.
+- Il menu separa le risoluzioni standard di Windows da quelle personalizzate: NVIDIA usa l'elenco custom di NVAPI e AMD le timing override ADL. La modalità attualmente attiva viene mantenuta nel menu se manca dagli altri elenchi; le modalità raw non compatibili con il monitor sono escluse.
 - La configurazione viene salvata in `wintoollite.ini` accanto all'eseguibile.
 
 Prima di applicare una modalità video, verifica che sia supportata dal monitor. L'opzione **Ripristina** riporta alla modalità presente all'avvio del programma.
