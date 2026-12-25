@@ -15,6 +15,7 @@ ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 UninstallFilesDir={app}
 UninstallDisplayIcon={app}\CrosshairLite.exe
+SetupIconFile=..\assets\CrosshairLite.ico
 OutputDir=..\dist
 OutputBaseFilename=CrosshairLite-Setup
 Compression=lzma2

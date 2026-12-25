@@ -22,6 +22,7 @@
 #include <vector>
 #include <string>
 #include <algorithm>
+#include "assets/resource.h"
 
 #ifdef _MSC_VER
 #pragma comment(lib, "user32.lib")
@@ -35,6 +36,7 @@
 // ---------------------------------------------------------------------------
 static constexpr UINT WM_TRAYICON = WM_APP + 1;
 static constexpr UINT TRAY_UID = 1;
+static constexpr int UI_HEADER_HEIGHT = 38;
 static constexpr int HK_CROSSHAIR = 1;
 static constexpr int HK_UI = 2;
 static constexpr int HK_VIBRANCE = 3;
@@ -981,6 +983,15 @@ static HINSTANCE g_hInst = nullptr;
 static HWND g_hwndOverlay = nullptr;
 static HWND g_hwndUI = nullptr;
 static HFONT g_hFont = nullptr;
+static HFONT g_hHeaderFont = nullptr;
+static HICON g_hAppIconLarge = nullptr;
+static HICON g_hAppIconSmall = nullptr;
+
+static HICON LoadAppIcon(int width, int height) {
+    return reinterpret_cast<HICON>(LoadImageW(g_hInst,
+        MAKEINTRESOURCEW(IDI_CROSSHAIRLITE), IMAGE_ICON, width, height, LR_DEFAULTCOLOR));
+}
+
 static ColorBackend g_color;
 static bool g_updatingUI = false;
 static bool g_vibBoosted = false;
@@ -1082,6 +1093,16 @@ static void ApplyTheme(HWND hwnd) {
         InvalidateRect(hwnd, nullptr, TRUE);
         EnumChildWindows(hwnd, InvalidateThemeChild, 0);
     }
+}
+
+static void DrawPanelHeader(HDC dc) {
+    const int iconSize = S(28);
+    DrawIconEx(dc, S(14), S(5), g_hAppIconLarge, iconSize, iconSize, 0, nullptr, DI_NORMAL);
+
+    HGDIOBJ oldPen = SelectObject(dc, g_theme->borderPen);
+    MoveToEx(dc, S(12), S(UI_HEADER_HEIGHT - 1), nullptr);
+    LineTo(dc, S(612), S(UI_HEADER_HEIGHT - 1));
+    SelectObject(dc, oldPen);
 }
 
 static void DrawOwnerDrawItem(const DRAWITEMSTRUCT* item) {
@@ -1490,7 +1511,8 @@ static HWND AddCtrl(const wchar_t* cls, const wchar_t* txt, DWORD style, int x, 
         style = (style & ~BS_TYPEMASK) | BS_OWNERDRAW;
     }
     HWND c = CreateWindowExW(exStyle, cls, txt, style | WS_CHILD | WS_VISIBLE,
-        S(x), S(y), S(w), S(h), g_hwndUI, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g_hInst, nullptr);
+        S(x), S(y + UI_HEADER_HEIGHT), S(w), S(h), g_hwndUI,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g_hInst, nullptr);
     if (g_hFont) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_hFont), TRUE);
     return c;
 }
@@ -1511,6 +1533,14 @@ static void BuildUI(HWND hwnd) {
     RefreshDpiScale(hwnd);
     g_hFont = CreateFontW(-S(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    g_hHeaderFont = CreateFontW(-S(18), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    HWND brandLabel = CreateWindowExW(0, L"STATIC", L"CrosshairLite",
+        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
+        S(52), S(3), S(260), S(UI_HEADER_HEIGHT - 5), hwnd, nullptr, g_hInst, nullptr);
+    if (brandLabel && g_hHeaderFont) {
+        SendMessageW(brandLabel, WM_SETFONT, reinterpret_cast<WPARAM>(g_hHeaderFont), TRUE);
+    }
 
     // Gruppo 1: Monitor e Risoluzione
     AddGroupBox(L"1. Monitor e Risoluzione (NVIDIA / AMD / Intel)", 12, 10, 600, 102);
@@ -1636,7 +1666,9 @@ static LRESULT CALLBACK UIProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         case WM_ERASEBKGND: {
             RECT rc = {};
             GetClientRect(hwnd, &rc);
-            FillRect(reinterpret_cast<HDC>(wParam), &rc, g_theme->windowBrush);
+            HDC dc = reinterpret_cast<HDC>(wParam);
+            FillRect(dc, &rc, g_theme->windowBrush);
+            DrawPanelHeader(dc);
             return 1;
         }
 
@@ -1860,6 +1892,7 @@ static LRESULT CALLBACK UIProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             RemoveTrayIcon(hwnd);
             if (g_hwndOverlay) { DestroyWindow(g_hwndOverlay); g_hwndOverlay = nullptr; }
             if (g_hFont) { DeleteObject(g_hFont); g_hFont = nullptr; }
+            if (g_hHeaderFont) { DeleteObject(g_hHeaderFont); g_hHeaderFont = nullptr; }
             for (ThemePalette* theme : { &g_lightTheme, &g_darkTheme }) {
                 if (theme->windowBrush) DeleteObject(theme->windowBrush);
                 if (theme->controlBrush) DeleteObject(theme->controlBrush);
@@ -1884,6 +1917,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
 
     g_hInst = hInst;
     EnableDpiAwareness();
+    g_hAppIconLarge = LoadAppIcon(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+    g_hAppIconSmall = LoadAppIcon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+    if (!g_hAppIconLarge || !g_hAppIconSmall) {
+        MessageBoxW(nullptr, L"Impossibile caricare le risorse dell'icona CrosshairLite.",
+            L"CrosshairLite", MB_OK | MB_ICONERROR);
+        if (g_hAppIconLarge) DestroyIcon(g_hAppIconLarge);
+        if (g_hAppIconSmall) DestroyIcon(g_hAppIconSmall);
+        return 1;
+    }
     LoadConfig();
     InitThemePalettes();
 
@@ -1906,6 +1948,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     wcUI.lpfnWndProc = UIProc;
     wcUI.hInstance = hInst;
     wcUI.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wcUI.hIcon = g_hAppIconLarge;
+    wcUI.hIconSm = g_hAppIconSmall;
     wcUI.hbrBackground = g_theme->windowBrush;
     wcUI.lpszClassName = L"WinToolLiteUI";
     RegisterClassExW(&wcUI);
@@ -1913,7 +1957,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     RefreshDpiScale(nullptr);
     HWND hwndUI = CreateWindowExW(0, L"WinToolLiteUI", L"WinToolLite — Crosshair / Risoluzione / Vibrance",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, S(640), S(590), nullptr, nullptr, hInst, nullptr);
+        CW_USEDEFAULT, CW_USEDEFAULT, S(640), S(628), nullptr, nullptr, hInst, nullptr);
 
     ShowWindow(hwndUI, nCmdShow);
     UpdateWindow(hwndUI);
@@ -1924,6 +1968,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
         DispatchMessageW(&msg);
     }
 
+    DestroyIcon(g_hAppIconLarge);
+    DestroyIcon(g_hAppIconSmall);
     if (hMutex) CloseHandle(hMutex);
     return static_cast<int>(msg.wParam);
 }

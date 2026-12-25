@@ -14,8 +14,8 @@ L'applicazione e i suoi dati rimangono nella cartella scelta: `wintoollite.ini` 
 creato accanto a `CrosshairLite.exe`. Se scegli una cartella diversa, assicurati che
 il tuo utente abbia i permessi di scrittura su quella cartella.
 
-Le release vengono generate automaticamente quando viene pubblicato un tag versione
-`v*` nel repository.
+Quando pubblichi una release GitHub per un tag versione `v*`, GitHub Actions compila
+e allega automaticamente l'installer a quella release.
 
 ## Scaricare il codice sorgente
 
@@ -51,10 +51,14 @@ Il programma usa le API Win32 e non richiede SDK o librerie di terze parti aggiu
 3. Compila:
 
    ```bat
-   cl /nologo /std:c++17 /EHsc /O2 "Crosshair lite.cpp" /FeCrosshairLite.exe /link /SUBSYSTEM:WINDOWS
+   rc /nologo /fo CrosshairLite.res assets\CrosshairLite.rc
+   cl /nologo /std:c++17 /EHsc /O2 "Crosshair lite.cpp" CrosshairLite.res /Fe:CrosshairLite.exe /link /SUBSYSTEM:WINDOWS
    ```
 
 4. Avvia `CrosshairLite.exe` dalla cartella di compilazione.
+
+L'icona incorporata e la grafica vettoriale sono generate da `assets\generate_icon.py`.
+Per rigenerare entrambi i file, esegui `python assets\generate_icon.py`.
 
 ## Utilizzo
 

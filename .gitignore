@@ -4,6 +4,9 @@
 *.pdb
 *.ilk
 *.pch
+*.res
+__pycache__/
+*.py[cod]
 
 # Local application settings
 wintoollite.ini
