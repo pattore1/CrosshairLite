@@ -1615,7 +1615,7 @@ static void AddTrayIcon(HWND hwnd) {
     nid.uID = TRAY_UID;
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYICON;
-    nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    nid.hIcon = g_hAppIconSmall;
     wcscpy(nid.szTip, L"WinToolLite (F8: Crosshair | F9: UI | F10: Vibrance)");
     Shell_NotifyIconW(NIM_ADD, &nid);
 }
